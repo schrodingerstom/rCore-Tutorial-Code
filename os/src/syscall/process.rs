@@ -198,5 +198,5 @@ pub fn sys_set_priority(prio: isize) -> isize {
     } else {
         current_task().unwrap().inner_exclusive_access().pass = 1;
     }
-    0
+    prio
 }
