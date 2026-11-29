@@ -337,8 +337,20 @@ impl MemorySet {
         ))
     }
 
+    /// LAZY mmap VirtAddr [start_va, end_va)
+    pub fn mmap(
+        &mut self,
+        start_va: VirtAddr,
+        end_va: VirtAddr,
+        permission: MapPermission,
+    ) {
+        self.areas.push(
+            MapArea::new(start_va, end_va, MapType::Framed, permission),
+        );
+    }
+
     /// free VirtPage in [start, end)
-    pub fn unmap(&mut self, start: VirtPageNum, end: VirtPageNum) -> isize {
+    pub fn munmap(&mut self, start: VirtPageNum, end: VirtPageNum) -> isize {
         // reallocate some page, is it valid?
         // it's not valid, the data isn't moved
 
@@ -375,6 +387,27 @@ impl MemorySet {
             }
         }
         0
+    }
+
+    /// really map the virtaddr
+    pub fn lazy_map(&mut self, virtaddr: VirtAddr) -> isize {
+        let vpn = VirtPageNum::from(virtaddr);
+        debug!("[kernel] lazy_map, vpn = {:?}", vpn);
+        if let Some(pte) = self.page_table.translate(vpn) {
+            if pte.is_valid() {
+                return -1;
+            }
+        }
+        for area in &mut self.areas {
+            if area.vpn_range.get_start() <= vpn && vpn < area.vpn_range.get_end() {
+                debug!("[kernel] area.vpn_range = ({:?}, {:?})",
+                        area.vpn_range.get_start(),
+                        area.vpn_range.get_end());
+                area.map_one(&mut self.page_table, vpn);
+                return 0;
+            }
+        }
+        -1
     }
 }
 /// map area structure, controls a contiguous piece of virtual memory
@@ -425,6 +458,13 @@ impl MapArea {
         page_table.map(vpn, ppn, pte_flags);
     }
     pub fn unmap_one(&mut self, page_table: &mut PageTable, vpn: VirtPageNum) {
+        if let Some(pte) = page_table.translate(vpn) {
+            if pte.is_valid() == false {
+                return;
+            }
+        } else {
+            return;
+        }
         if self.map_type == MapType::Framed {
             self.data_frames.remove(&vpn);
         }
@@ -449,9 +489,6 @@ impl MapArea {
     }
     #[allow(unused)]
     pub fn append_to(&mut self, page_table: &mut PageTable, new_end: VirtPageNum) {
-        for vpn in VPNRange::new(self.vpn_range.get_end(), new_end) {
-            self.map_one(page_table, vpn)
-        }
         self.vpn_range = VPNRange::new(self.vpn_range.get_start(), new_end);
     }
     /// data: start-aligned but maybe with shorter length

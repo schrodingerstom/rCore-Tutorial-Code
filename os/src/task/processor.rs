@@ -128,3 +128,12 @@ pub fn munmap(start: usize, len: usize) -> isize {
         -1
     }
 }
+
+/// really map the virtaddr
+pub fn lazy_map(virtaddr: usize) -> isize {
+    if let Some(task) = PROCESSOR.exclusive_access().current() {
+        task.lazy_map(virtaddr)
+    } else {
+        -1
+    }
+}
