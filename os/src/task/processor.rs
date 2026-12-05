@@ -61,6 +61,7 @@ pub fn run_tasks() {
             let mut task_inner = task.inner_exclusive_access();
             let next_task_cx_ptr = &task_inner.task_cx as *const TaskContext;
             task_inner.task_status = TaskStatus::Running;
+            task_inner.stride.0 += task_inner.pass;
             // release coming task_inner manually
             drop(task_inner);
             // release coming task TCB manually
@@ -107,5 +108,23 @@ pub fn schedule(switched_task_cx_ptr: *mut TaskContext) {
     drop(processor);
     unsafe {
         __switch(switched_task_cx_ptr, idle_task_cx_ptr);
+    }
+}
+
+/// Ask for PhysMem for VirtAddr [_start, _start + _len)
+pub fn mmap(_start: usize, _len: usize, _port: usize) -> isize {
+    if let Some(task) = PROCESSOR.exclusive_access().current() {
+        task.sys_mmap(_start, _len, _port)
+    } else {
+        -1
+    }
+}
+
+/// Unmap VirtAddr [start, start + len)
+pub fn munmap(start: usize, len: usize) -> isize {
+    if let Some(task) = PROCESSOR.exclusive_access().current() {
+        task.sys_munmap(start, len)
+    } else {
+        -1
     }
 }

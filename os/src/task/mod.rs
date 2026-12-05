@@ -15,6 +15,7 @@
 //! might not be what you expect.
 mod context;
 mod id;
+mod stride;
 mod manager;
 mod processor;
 mod switch;
@@ -29,11 +30,13 @@ use lazy_static::*;
 pub use manager::{fetch_task, TaskManager};
 use switch::__switch;
 pub use task::{TaskControlBlock, TaskStatus};
+pub use stride::Stride;
 
 pub use id::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
 pub use manager::add_task;
 pub use processor::{
     current_task, current_trap_cx, current_user_token, run_tasks, schedule, take_current_task,
+    mmap, munmap,
     Processor,
 };
 /// Suspend the current 'Running' task and run the next task in task list.
