@@ -4,7 +4,7 @@
 //!
 //! `UPSafeCell<OSInodeInner>` -> `OSInode`: for static `ROOT_INODE`,we
 //! need to wrap `OSInodeInner` into `UPSafeCell`
-use super::File;
+use super::{File, Stat, StatMode};
 use crate::drivers::BLOCK_DEVICE;
 use crate::mm::UserBuffer;
 use crate::sync::UPSafeCell;
@@ -125,6 +125,30 @@ pub fn open_file(name: &str, flags: OpenFlags) -> Option<Arc<OSInode>> {
     }
 }
 
+/// Link an inode to a name
+pub fn link(name: &str, os_inode: &OSInode) -> isize {
+    let inner = os_inode.inner.exclusive_access();
+    let inode_id = inner.inode.get_inode_id();
+    ROOT_INODE.link(name, inode_id)
+}
+
+/// Unlink a name from an inode
+pub fn unlink(name: &str, os_inode: &OSInode) -> isize {
+    let inner = os_inode.inner.exclusive_access();
+    let inode_id = inner.inode.get_inode_id();
+    ROOT_INODE.unlink(name, inode_id)
+}
+
+/// Check and recycle the inode if possible
+pub fn check_clear(os_inode: &OSInode) {
+    let inner = os_inode.inner.exclusive_access();
+    if inner.inode.get_nlink() != 0 {
+        return;
+    }
+    inner.inode.clear();
+    inner.inode.recycle();
+}
+
 impl File for OSInode {
     fn readable(&self) -> bool {
         self.readable
@@ -155,5 +179,17 @@ impl File for OSInode {
             total_write_size += write_size;
         }
         total_write_size
+    }
+    fn stat(&self) -> Stat {
+        let inner = self.inner.exclusive_access();
+        Stat {
+            dev: 0,
+            ino: inner.inode.get_inode_id() as u64,
+            mode: if inner.inode.is_dir() {
+                    StatMode::DIR } else {
+                    StatMode::FILE},
+            nlink: inner.inode.get_nlink() as u32,
+            pad: [0u64; 7],
+        }
     }
 }

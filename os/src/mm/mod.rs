@@ -19,7 +19,7 @@ pub use memory_set::remap_test;
 pub use memory_set::{kernel_token, MapPermission, MemorySet, KERNEL_SPACE};
 pub use page_table::{
     translated_byte_buffer, translated_ref, translated_refmut, translated_str, PageTable,
-    translated_byte_buffer_user, PTEFlags,
+    translated_byte_buffer_user, translated_str_user, PTEFlags,
     PageTableEntry, UserBuffer, UserBufferIterator,
 };
 

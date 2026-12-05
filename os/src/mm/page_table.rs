@@ -346,3 +346,57 @@ pub fn translated_byte_buffer_user(token: usize, ptr: *const u8, len: usize, acc
     }
     Some(v)
 }
+
+/// Translate&Copy a ptr[u8] array end with `\0` to a `String` Vec through page table
+/// CHECK USER MODE READ
+pub fn translated_str_user(token: usize, ptr: *const u8, access: PTEFlags) -> Option<String> {
+    let page_table = PageTable::from_token(token);
+    let mut string = String::new();
+    let mut va = ptr as usize;
+    loop {
+        let vpn = VirtAddr(va).floor();
+        let pte = page_table.translate(vpn);
+        if pte.is_none() {
+            return None;
+        }
+        let pte = pte.unwrap();
+        if pte.user_valid() == false {
+            error!("VirtAddr {:?} is unaccessible in user mode", va);
+            return None;
+        }
+        match access {
+            PTEFlags::R => {
+                if pte.readable() == false {
+                    error!("VirtAddr {:?} is not readable in user mode", va);
+                    return None;
+                }
+            },
+            PTEFlags::W => {
+                if pte.writable() == false {
+                    error!("VirtAddr {:?} is not writable in user mode", va);
+                    return None;
+                }
+            },
+            PTEFlags::X => {
+                if pte.executable() == false {
+                    error!("VirtAddr {:?} is not executable in user mode", va);
+                    return None;
+                }
+            },
+            _ => {
+                error!("Invalid access type to VirtAddr {:?}", va);
+                return None;
+            }
+        }
+        let ch: u8 = *(page_table
+            .translate_va(VirtAddr::from(va))
+            .unwrap()
+            .get_ref());
+        if ch == 0 {
+            break;
+        }
+        string.push(ch as char);
+        va += 1;
+    }
+    Some(string)
+}

@@ -138,6 +138,125 @@ impl Inode {
         )))
         // release efs lock automatically by compiler
     }
+    /// Link inode to a given name under current inode
+    pub fn link(&self, name: &str, inode_id: u32) -> isize {
+        let mut fs = self.fs.lock();
+        let op = |root_inode: &DiskInode| {
+            // assert it is a directory
+            assert!(root_inode.is_dir());
+            // has the file been created?
+            self.find_inode_id(name, root_inode)
+        };
+        if self.read_disk_inode(op).is_some() {
+            return -1;
+        }
+        // create a new file
+        self.modify_disk_inode(|root_inode| {
+            // append file in the dirent
+            let file_count = (root_inode.size as usize) / DIRENT_SZ;
+            let new_size = (file_count + 1) * DIRENT_SZ;
+            // increase size
+            self.increase_size(new_size as u32, root_inode, &mut fs);
+            // write dirent
+            let dirent = DirEntry::new(name, inode_id);
+            root_inode.write_at(
+                file_count * DIRENT_SZ,
+                dirent.as_bytes(),
+                &self.block_device,
+            );
+        });
+        // update nlink: increase by one
+        let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+        drop(fs);
+        Self::new(
+            block_id,
+            block_offset,
+            self.fs.clone(),
+            self.block_device.clone(),
+        ).increase_nlink();
+        block_cache_sync_all();
+        // successfully linked
+        0
+    }
+    /// unlink name from inode_id
+    pub fn unlink(&self, name: &str, inode_id: u32) -> isize {
+        let fs = self.fs.lock();
+        // delete the file
+        self.modify_disk_inode(|root_inode| {
+            // append file in the dirent
+            let file_count = (root_inode.size as usize) / DIRENT_SZ;
+            let mut index = None;
+            let mut dirent = DirEntry::empty();
+            for i in 0..file_count {
+                assert_eq!(
+                    root_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device,),
+                    DIRENT_SZ,
+                );
+                if dirent.name() == name {
+                    index = Some(i);
+                    break;
+                }
+            }
+            assert_eq!(index.is_some(), true);
+            let index = index.unwrap();
+            assert_eq!(
+                root_inode.read_at(DIRENT_SZ * (file_count - 1), dirent.as_bytes_mut(), &self.block_device,),
+                DIRENT_SZ,
+            );
+            root_inode.write_at(
+                index * DIRENT_SZ,
+                dirent.as_bytes(),
+                &self.block_device,
+            );
+            root_inode.size -= DIRENT_SZ as u32;
+            // could recycle data_block here in the future
+        });
+        // update nlink: decrease by one
+        let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+        drop(fs);
+        Self::new(
+            block_id,
+            block_offset,
+            self.fs.clone(),
+            self.block_device.clone(),
+        ).decrease_nlink();
+        block_cache_sync_all();
+        // successfully linked
+        0
+    }
+    /// Get inode id
+    pub fn get_inode_id(&self) -> u32 {
+        let fs = self.fs.lock();
+        fs.get_disk_inode_id(self.block_id as u32, self.block_offset)
+    }
+    /// If current inode is a directory
+    pub fn is_dir(&self) -> bool {
+        let _fs = self.fs.lock();
+        self.read_disk_inode(|disk_inode| {
+            disk_inode.is_dir()
+        })
+    }
+    /// Nlink of current inode
+    pub fn get_nlink(&self) -> u16 {
+        let _fs = self.fs.lock();
+        self.read_disk_inode(|disk_inode| {
+            disk_inode.nlink
+        })
+    }
+    /// increase nlink of current inode by one
+    pub fn increase_nlink(&self) {
+        let _fs = self.fs.lock();
+        self.modify_disk_inode(|disk_inode| {
+            disk_inode.nlink += 1;
+        })
+    }
+    /// decrease nlink of current inode by one
+    pub fn decrease_nlink(&self) {
+        let _fs = self.fs.lock();
+        self.modify_disk_inode(|disk_inode| {
+            disk_inode.nlink -= 1;
+        })
+    }
     /// List inodes under current inode
     pub fn ls(&self) -> Vec<String> {
         let _fs = self.fs.lock();
@@ -182,5 +301,10 @@ impl Inode {
             }
         });
         block_cache_sync_all();
+    }
+    /// recycle current inode id
+    pub fn recycle(&self) {
+        let mut fs = self.fs.lock();
+        fs.dealloc_inode(self.block_id as u32, self.block_offset);
     }
 }
