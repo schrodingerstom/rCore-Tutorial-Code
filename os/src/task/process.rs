@@ -6,7 +6,7 @@ use super::TaskControlBlock;
 use super::{add_task, SignalFlags};
 use super::{pid_alloc, PidHandle};
 use crate::fs::{File, Stdin, Stdout};
-use crate::mm::{translated_refmut, MemorySet, KERNEL_SPACE};
+use crate::mm::{translated_refmut, MemorySet, KERNEL_SPACE, VirtAddr, MapPermission};
 use crate::sync::{Condvar, Mutex, Semaphore, UPSafeCell};
 use crate::trap::{trap_handler, TrapContext};
 use alloc::string::String;
@@ -278,6 +278,27 @@ impl ProcessControlBlock {
         add_task(task);
         child
     }
+
+    /// Ask for PhysMem for VirtAddr [_start, _start + _len)
+    pub fn sys_mmap(&self, _start: usize, _len: usize, _port: usize) -> isize {
+        let mut inner = self.inner.exclusive_access();
+        if inner.memory_set.check_available(VirtAddr(_start),
+            VirtAddr(_start + _len)) == false {
+            error!("already used VirtAddr in [{:?}, {:?})", _start, _start + _len);
+            return -1;
+        }
+        inner.memory_set.insert_framed_area(VirtAddr(_start),
+            VirtAddr(_start + _len),
+            MapPermission::from_bits((_port as u8) << 1).unwrap() | MapPermission::U);
+        0
+    }
+
+    /// Unmap VirtAddr [start, start + len)
+    pub fn sys_munmap(&self, _start: usize, _len: usize) -> isize {
+        let mut inner = self.inner.exclusive_access();
+        inner.memory_set.unmap(VirtAddr(_start).floor(), VirtAddr(_start + _len).ceil())
+    }
+
     /// get pid
     pub fn getpid(&self) -> usize {
         self.pid.0

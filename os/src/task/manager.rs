@@ -31,7 +31,20 @@ impl TaskManager {
     }
     /// Take a process out of the ready queue
     pub fn fetch(&mut self) -> Option<Arc<TaskControlBlock>> {
-        self.ready_queue.pop_front()
+        let mut top = usize::MAX;
+        for i in 0..self.ready_queue.len() {
+            if top == usize::MAX || self.ready_queue[i].inner_exclusive_access().stride < 
+                self.ready_queue[top].inner_exclusive_access().stride {
+                top = i;
+            }
+        }
+        if top == usize::MAX {
+            return None;
+        }
+        let stride = self.ready_queue[top].inner_exclusive_access().stride;
+        let pass = self.ready_queue[top].inner_exclusive_access().pass;
+        debug!("top = {:?}, stride = {:?}, pass = {:?}", top, stride, pass);
+        self.ready_queue.swap_remove_front(top)
     }
     pub fn remove(&mut self, task: Arc<TaskControlBlock>) {
         if let Some((id, _)) = self

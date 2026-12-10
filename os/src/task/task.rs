@@ -2,10 +2,12 @@
 
 use super::id::TaskUserRes;
 use super::{kstack_alloc, KernelStack, ProcessControlBlock, TaskContext};
+use crate::mm::PhysPageNum;
+use crate::sync::UPSafeCell;
 use crate::trap::TrapContext;
-use crate::{mm::PhysPageNum, sync::UPSafeCell};
 use alloc::sync::{Arc, Weak};
 use core::cell::RefMut;
+use super::Stride;
 
 /// Task control block structure
 pub struct TaskControlBlock {
@@ -28,6 +30,16 @@ impl TaskControlBlock {
         let inner = process.inner_exclusive_access();
         inner.memory_set.token()
     }
+
+    /// Ask for PhysMem for VirtAddr [_start, _start + _len)
+    pub fn sys_mmap(&self, _start: usize, _len: usize, _port: usize) -> isize {
+        self.process.upgrade().unwrap().sys_mmap(_start, _len, _port)
+    }
+
+    /// Unmap VirtAddr [start, start + len)
+    pub fn sys_munmap(&self, _start: usize, _len: usize) -> isize {
+        self.process.upgrade().unwrap().sys_munmap(_start, _len)
+    }
 }
 
 pub struct TaskControlBlockInner {
@@ -41,6 +53,11 @@ pub struct TaskControlBlockInner {
     pub task_status: TaskStatus,
     /// It is set when active exit or execution error occurs
     pub exit_code: Option<i32>,
+
+    /// Program stride
+    pub stride: Stride,
+    /// Program pass
+    pub pass: u8,
 }
 
 impl TaskControlBlockInner {
@@ -75,6 +92,8 @@ impl TaskControlBlock {
                     task_cx: TaskContext::goto_trap_return(kstack_top),
                     task_status: TaskStatus::Ready,
                     exit_code: None,
+                    stride: Stride(0u8),
+                    pass: 16u8,
                 })
             },
         }

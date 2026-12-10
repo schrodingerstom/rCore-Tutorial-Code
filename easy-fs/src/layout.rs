@@ -100,6 +100,8 @@ pub struct DiskInode {
     pub indirect1: u32,
     /// two-level indirect block id
     pub indirect2: u32,
+    /// nlink number
+    pub nlink: u16,
     /// inode type
     type_: DiskInodeType,
 }
@@ -111,6 +113,7 @@ impl DiskInode {
         self.direct.iter_mut().for_each(|v| *v = 0);
         self.indirect1 = 0;
         self.indirect2 = 0;
+        self.nlink = 1;
         self.type_ = type_;
     }
     /// inode is directory?
@@ -323,6 +326,15 @@ impl DiskInode {
             });
         self.indirect2 = 0;
         v
+    }
+    /// clear current inode info
+    pub fn clear(&mut self) {
+        self.size = 0;
+        self.direct = [0; INODE_DIRECT_COUNT];
+        self.indirect1 = 0;
+        self.indirect2 = 0;
+        self.nlink = 0;
+        self.type_ = DiskInodeType::File;
     }
     /// Read file data at offset position from inode into buf
     pub fn read_at(

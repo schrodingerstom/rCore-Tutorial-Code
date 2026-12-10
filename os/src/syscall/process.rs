@@ -4,9 +4,15 @@ use crate::{
     task::{
         current_process, current_task, current_user_token, exit_current_and_run_next, pid2process,
         suspend_current_and_run_next, SignalFlags,
+        ProcessControlBlock,
     },
 };
 use alloc::{string::String, sync::Arc, vec::Vec};
+use core::mem::size_of;
+
+use crate::mm::{PTEFlags, translated_byte_buffer_user, VirtAddr};
+use crate::timer::get_time_us;
+use crate::task::{mmap, munmap};
 
 #[repr(C)]
 #[derive(Debug)]
@@ -146,39 +152,53 @@ pub fn sys_kill(pid: usize, signal: u32) -> isize {
     }
 }
 
-/// get_time syscall
-///
-/// YOUR JOB: get time with second and microsecond
-/// HINT: You might reimplement it with virtual memory management.
-/// HINT: What if [`TimeVal`] is splitted by two pages ?
+/// get time with second and microsecond
 pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+    trace!("kernel: sys_get_time");
+    const BYTELEN: usize = size_of::<usize>() / size_of::<u8>();
+    let us = get_time_us();
+    let mut info = [0u8; BYTELEN * 2];
+    info[0..BYTELEN].copy_from_slice(&(us / 1_000_000).to_ne_bytes());
+    info[BYTELEN..BYTELEN * 2].copy_from_slice(&(us % 1_000_000).to_ne_bytes());
+
+    let token = current_user_token();
+    if let Some(target) = translated_byte_buffer_user(token,
+                                                    _ts as *const u8,
+                                                    BYTELEN * 2,
+                                                PTEFlags::W) {
+        let mut start = 0;
+        for seg in target {
+            seg.copy_from_slice(&info[start..start + seg.len()]);
+            start = start + seg.len();
+        }
+        0
+    } else {
+        -1
+    }
 }
 
-/// mmap syscall
-///
-/// YOUR JOB: Implement mmap.
+/// map a range of virtaddr
 pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_mmap NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+    trace!("kernel: sys_mmap");
+    if VirtAddr(_start).aligned() == false {
+        error!("kernel: VirtAddr {:?} unaligned", _start);
+        return -1;
+    }
+    if ((_port & !0x7) != 0) || ((_port & 0x7) == 0) {
+        error!("kernel: invalid port request {:?}", _port);
+        return -1;
+    }
+    mmap(_start, _len, _port)
 }
 
-/// munmap syscall
-///
-/// YOUR JOB: Implement munmap.
+/// unmap a range of virtaddr
 pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_munmap NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+    trace!("kernel: sys_munmap");
+    if VirtAddr(_start).aligned() == false {
+        error!("kernel: VirtAddr {:?} unaligned", _start);
+        return -1;
+    }
+    munmap(_start, _len)
 }
 
 /// change data segment size
@@ -190,24 +210,38 @@ pub fn sys_munmap(_start: usize, _len: usize) -> isize {
 //     -1
 // }
 
-/// spawn syscall
-/// YOUR JOB: Implement spawn.
-/// HINT: fork + exec =/= spawn
+/// fork + exec =/= spawn
 pub fn sys_spawn(_path: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+    trace!("kernel:pid[{}] sys_spawn", current_task().unwrap().process.upgrade().unwrap().getpid());
+    let token = current_user_token();
+    let path = translated_str(token, _path);
+    // whether to read the elf in current task, or in the sub-task
+    // that is a question
+    if let Some(app_inode) = open_file(path.as_str(), OpenFlags::RDONLY) {
+        let all_data = app_inode.read_all();
+        let task = ProcessControlBlock::new(all_data.as_slice());
+        let pid = task.getpid();
+        let parent = current_task().unwrap().process.upgrade().unwrap();
+        let mut inner = task.inner_exclusive_access();
+        inner.parent = Some(Arc::downgrade(&parent));
+        drop(inner);
+        parent.inner_exclusive_access().children.push(task);
+        pid as isize
+    } else {
+        -1
+    }
 }
 
-/// set priority syscall
-///
-/// YOUR JOB: Set task priority
-pub fn sys_set_priority(_prio: isize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+/// set priority for a task
+pub fn sys_set_priority(prio: isize) -> isize {
+    trace!("kernel:pid[{}] sys_set_priority", current_task().unwrap().process.upgrade().unwrap().getpid());
+    if prio <= 1 {
+        return -1;
+    }
+    if prio <= 255 {
+        current_task().unwrap().inner_exclusive_access().pass = u8::MAX / prio as u8;
+    } else {
+        current_task().unwrap().inner_exclusive_access().pass = 1;
+    }
+    prio
 }

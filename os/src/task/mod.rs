@@ -11,6 +11,7 @@
 
 mod context;
 mod id;
+mod stride;
 mod manager;
 mod process;
 mod processor;
@@ -26,7 +27,6 @@ use crate::timer::remove_timer;
 use alloc::{sync::Arc, vec::Vec};
 use lazy_static::*;
 use manager::fetch_task;
-use process::ProcessControlBlock;
 use switch::__switch;
 
 pub use context::TaskContext;
@@ -38,7 +38,13 @@ pub use processor::{
 };
 pub use signal::SignalFlags;
 pub use task::{TaskControlBlock, TaskStatus};
+pub use stride::Stride;
+pub use process::ProcessControlBlock;
 
+pub use processor::{
+    mmap, munmap,
+    Processor,
+};
 /// Make current task suspended and switch to the next task
 pub fn suspend_current_and_run_next() {
     // There must be an application running.
