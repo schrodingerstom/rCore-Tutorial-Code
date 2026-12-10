@@ -3,11 +3,12 @@
 use super::id::TaskUserRes;
 use super::{kstack_alloc, KernelStack, ProcessControlBlock, TaskContext};
 use crate::mm::PhysPageNum;
-use crate::sync::UPSafeCell;
+use crate::sync::{Semaphore, Mutex, UPSafeCell};
 use crate::trap::TrapContext;
 use alloc::sync::{Arc, Weak};
 use core::cell::RefMut;
 use super::Stride;
+use alloc::vec::Vec;
 
 /// Task control block structure
 pub struct TaskControlBlock {
@@ -40,6 +41,11 @@ impl TaskControlBlock {
     pub fn sys_munmap(&self, _start: usize, _len: usize) -> isize {
         self.process.upgrade().unwrap().sys_munmap(_start, _len)
     }
+
+    /// Get tid of current task
+    pub fn get_tid(&self) -> usize {
+        self.inner_exclusive_access().res.as_ref().unwrap().tid
+    }
 }
 
 pub struct TaskControlBlockInner {
@@ -58,6 +64,10 @@ pub struct TaskControlBlockInner {
     pub stride: Stride,
     /// Program pass
     pub pass: u8,
+
+    /// info for deadlock_detect
+    pub blocked_mutex: Option<usize>,
+    pub blocked_semaphore: Option<usize>,
 }
 
 impl TaskControlBlockInner {
@@ -94,6 +104,8 @@ impl TaskControlBlock {
                     exit_code: None,
                     stride: Stride(0u8),
                     pass: 16u8,
+                    blocked_mutex: None,
+                    blocked_semaphore: None,
                 })
             },
         }
