@@ -36,19 +36,18 @@ impl Semaphore {
         trace!("kernel: Semaphore::up");
         debug!("up: id = {:?}", _id);
         let tid = current_task().unwrap().get_tid();
-        let index = self.inner.exclusive_access().hold_queue
-                                        .iter().position(|x| x.get_tid() == tid);
-
+        let mut inner = self.inner.exclusive_access();
+        let index = inner.hold_queue.iter().position(|x| x.get_tid() == tid);
         if index.is_some() {
             let index = index.unwrap();
-            self.inner.exclusive_access().hold_queue.swap_remove(index);
+            inner.hold_queue.swap_remove(index);
         }
-        let mut inner = self.inner.exclusive_access();
         inner.count += 1;
         if inner.count <= 0 {
             if let Some(task) = inner.wait_queue.pop_front() {
-                self.inner.exclusive_access().hold_queue.push(current_task().unwrap());
+                inner.hold_queue.push(current_task().unwrap());
                 task.inner_exclusive_access().blocked_semaphore = None;
+                drop(inner);
                 wakeup_task(task);
             }
         }
@@ -66,12 +65,30 @@ impl Semaphore {
             drop(inner);
             block_current_and_run_next();
         } else {
-            self.inner.exclusive_access().hold_queue.push(current_task().unwrap());
+            inner.hold_queue.push(current_task().unwrap());
         }
     }
 
     /// those who are holding the resource
     pub fn holder(&self) -> Vec<Arc<TaskControlBlock>> {
         self.inner.exclusive_access().hold_queue.clone()
+    }
+
+    /// if can be direct get
+    pub fn spare(&self) -> bool {
+        self.inner.exclusive_access().count > 0
+    }
+    
+    /// bad exit scheme
+    pub fn erase_holder(&self, tid: usize) -> bool {
+        let mut mutex_inner = self.inner.exclusive_access();
+        let index = mutex_inner.hold_queue.iter().position(|x| x.get_tid() == tid);
+        if index.is_some() {
+            let index = index.unwrap();
+            mutex_inner.hold_queue.swap_remove(index);
+            true
+        } else {
+            false
+        }
     }
 }

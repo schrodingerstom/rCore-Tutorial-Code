@@ -8,7 +8,7 @@ use super::{pid_alloc, PidHandle};
 use crate::fs::{File, Stdin, Stdout};
 use crate::mm::{translated_refmut, MemorySet, KERNEL_SPACE, VirtAddr, MapPermission};
 use crate::sync::{Condvar, Mutex, Semaphore, UPSafeCell};
-use crate::task::current_task;
+use crate::task::{current_process, current_task};
 use crate::trap::{trap_handler, TrapContext};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -309,151 +309,64 @@ impl ProcessControlBlock {
         self.pid.0
     }
 
-    /// check if possible give a mutex
-    pub fn check_mutex(&self, mutex_id: usize) -> bool {
-        if !self.inner_exclusive_access().deadlock_detect {
+    /// game theory
+    pub fn dfs(&self, task: &Arc<TaskControlBlock>, visit: &mut Vec<bool>) -> bool {
+        if visit[task.get_tid()] { return false; }
+        visit[task.get_tid()] = true;
+        let task_inner = task.inner_exclusive_access();
+        if task_inner.blocked_mutex.is_none() &&
+            task_inner.blocked_semaphore.is_none() {
             return true;
         }
-        let mut available = Vec::new();
-        for mutex in &self.inner.exclusive_access().mutex_list {
-            if mutex.is_none() {
-                available.push(0);
-            } else {
-                available.push(mutex.as_ref().unwrap().available());
+        let next = if let Some(id) = task_inner.blocked_mutex {
+            self.inner_exclusive_access().mutex_list[id].as_ref().unwrap().holder()
+        } else if let Some(id) = task_inner.blocked_semaphore {
+            self.inner_exclusive_access().semaphore_list[id].as_ref().unwrap().holder()
+        } else {
+            panic!("Unreachable");
+        };
+        drop(task_inner);
+        for succ in next {
+            if self.dfs(&succ, visit) {
+                return true;
             }
         }
-        let mut allocation = Vec::new();
-        let mut need = Vec::new();
-        let total_mutex = available.len();
-        for task in &self.inner.exclusive_access().tasks {
-            let mut current = Vec::new();
-            for _i in 0..total_mutex {
-                current.push(0);
-            }
-            if task.is_some() {
-                for hold in &task.as_ref().unwrap().inner_exclusive_access().hold_mutex {
-                    current[*hold] += 1;
-                }
-            }
-            allocation.push(current);
-            let mut current = Vec::new();
-            for _i in 0..total_mutex {
-                current.push(0);
-            }
-            if task.is_some() {
-                let index = task.as_ref().unwrap().inner_exclusive_access().blocked_mutex;
-                if index.is_some() {
-                    current[index.unwrap()] = 1;
-                }
-            }
-            need.push(current);
+        false
+    }
+
+    /// check if possible give a mutex
+    pub fn check_mutex(&self, mutex_id: usize) -> bool {
+        if !current_process().inner_exclusive_access().deadlock_detect {
+            return true;
         }
-        let tid = current_task().unwrap().inner_exclusive_access().res.as_ref().unwrap().tid;
-        need[tid][mutex_id] += 1;
-        check_valid(available, allocation, need, tid, CheckType::MUTEX)
+        if self.inner_exclusive_access().mutex_list[mutex_id].as_ref().unwrap().spare() {
+            return true;
+        }
+        let mut visit = Vec::new();
+        for _i in 0..current_process().inner_exclusive_access().tasks.len() {
+            visit.push(false);
+        }
+        current_task().unwrap().inner_exclusive_access().blocked_mutex = Some(mutex_id);
+        let result = self.dfs(&current_task().unwrap(), &mut visit);
+        current_task().unwrap().inner_exclusive_access().blocked_mutex = None;
+        result
     }
 
     /// check if possible give a semaphore
     pub fn check_semaphore(&self, semaphore_id: usize) -> bool {
-        if !self.inner_exclusive_access().deadlock_detect {
+        if !current_process().inner_exclusive_access().deadlock_detect {
             return true;
         }
-        let mut available = Vec::new();
-        for semaphore in &self.inner.exclusive_access().semaphore_list {
-            if semaphore.is_none() {
-                available.push(0);
-            } else {
-                available.push(semaphore.as_ref().unwrap().available());
-            }
+        if self.inner_exclusive_access().semaphore_list[semaphore_id].as_ref().unwrap().spare() {
+            return true;
         }
-        let mut allocation = Vec::new();
-        let mut need = Vec::new();
-        let total_semaphore = available.len();
-        for task in &self.inner.exclusive_access().tasks {
-            let mut current = Vec::new();
-            for _i in 0..total_semaphore {
-                current.push(0);
-            }
-            if task.is_some() {
-                for hold in &task.as_ref().unwrap().inner_exclusive_access().hold_semaphore {
-                    current[*hold] += 1;
-                }
-            }
-            allocation.push(current);
-            let mut current = Vec::new();
-            for _i in 0..total_semaphore {
-                current.push(0);
-            }
-            if task.is_some() {
-                let index = task.as_ref().unwrap().inner_exclusive_access().blocked_semaphore;
-                if index.is_some() {
-                    current[index.unwrap()] = 1;
-                }
-            }
-            need.push(current);
+        let mut visit = Vec::new();
+        for _i in 0..current_process().inner_exclusive_access().tasks.len() {
+            visit.push(false);
         }
-        let tid = current_task().unwrap().inner_exclusive_access().res.as_ref().unwrap().tid;
-        need[tid][semaphore_id] += 1;
-        check_valid(available, allocation, need, tid, CheckType::SEMAPHORE)
-    }
-}
-
-pub fn check_possible(work: &Vec<isize>, need: &Vec<isize>) -> bool {
-    assert_eq!(work.len(), need.len());
-    for i in 0..work.len() {
-        if need[i] > work[i] {
-            return false;
-        }
-    }
-    true
-}
-pub fn check_valid(available: Vec<isize> , 
-                   allocation: Vec<Vec<isize>> ,
-                   need: Vec<Vec<isize>>,
-                   key: usize,
-                   check_type: CheckType) -> bool {
-    let mut finish = Vec::new();
-    let mut work = Vec::new();
-    assert_eq!(allocation.len(), need.len());
-    assert_eq!(available.len(), allocation[0].len());
-    for i in 0..available.len() {
-        let mut current = available[i];
-        if check_type == CheckType::MUTEX {
-            for j in 0..allocation.len() {
-                current -= allocation[j][i];
-            }
-        }
-        assert!(current >= 0);
-        work.push(current);
-    }
-    for _i in 0..allocation.len() {
-        finish.push(false);
-    }
-    let mut flag = true;
-    while flag {
-        flag = false;
-        for i in 0..allocation.len() {
-            if !finish[i] && check_possible(&work, &need[i]) {
-                flag = true;
-                for j in 0..work.len() {
-                    work[j] += allocation[i][j];
-                }
-                finish[i] = true;
-                if i == key {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-bitflags! {
-    /// page table entry flags
-    pub struct CheckType: u8 {
-        /// Mutex
-        const MUTEX = 1 << 0;
-        /// Semaphore
-        const SEMAPHORE = 1 << 1;
+        current_task().unwrap().inner_exclusive_access().blocked_semaphore = Some(semaphore_id);
+        let result = self.dfs(&current_task().unwrap(), &mut visit);
+        current_task().unwrap().inner_exclusive_access().blocked_semaphore = None;
+        result
     }
 }

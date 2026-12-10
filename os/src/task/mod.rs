@@ -94,6 +94,18 @@ pub fn exit_current_and_run_next(exit_code: i32) {
     // it will be deallocated when sys_waittid is called
     drop(task_inner);
 
+    // remove record of resource
+    for mutex in &process.inner_exclusive_access().mutex_list {
+        if mutex.is_some() {
+            while mutex.as_ref().unwrap().erase_holder(usize::MAX) {}
+        }
+    }
+    for semaphore in &process.inner_exclusive_access().semaphore_list {
+        if semaphore.is_some() {
+            while semaphore.as_ref().unwrap().erase_holder(usize::MAX) {}
+        }
+    }
+
     // Move the task to stop-wait status, to avoid kernel stack from being freed
     if tid == 0 {
         add_stopping_task(task);

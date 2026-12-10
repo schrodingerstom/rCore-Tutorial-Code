@@ -3,12 +3,11 @@
 use super::id::TaskUserRes;
 use super::{kstack_alloc, KernelStack, ProcessControlBlock, TaskContext};
 use crate::mm::PhysPageNum;
-use crate::sync::{Semaphore, Mutex, UPSafeCell};
+use crate::sync::UPSafeCell;
 use crate::trap::TrapContext;
 use alloc::sync::{Arc, Weak};
 use core::cell::RefMut;
 use super::Stride;
-use alloc::vec::Vec;
 
 /// Task control block structure
 pub struct TaskControlBlock {
@@ -44,7 +43,14 @@ impl TaskControlBlock {
 
     /// Get tid of current task
     pub fn get_tid(&self) -> usize {
-        self.inner_exclusive_access().res.as_ref().unwrap().tid
+        // self.inner_exclusive_access().res.as_ref().unwrap().tid
+        let binding = self.inner_exclusive_access();
+        let res = binding.res.as_ref();
+        if res.is_some() {
+            res.unwrap().tid
+        } else {
+            usize::MAX
+        }
     }
 }
 

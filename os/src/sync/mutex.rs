@@ -14,6 +14,10 @@ pub trait Mutex: Sync + Send {
     fn unlock(&self, id: usize);
     /// those holding the resource
     fn holder(&self) -> Vec<Arc<TaskControlBlock>>;
+    /// if can be direct get
+    fn spare(&self) -> bool;
+    /// bad exit scheme
+    fn erase_holder(&self, tid: usize) -> bool;
 }
 
 /// Spinlock Mutex struct
@@ -54,7 +58,7 @@ impl Mutex for MutexSpin {
             } else {
                 mutex_inner.locked = true;
                 current_task().unwrap().inner_exclusive_access().blocked_mutex = None;
-                self.inner.exclusive_access().hold_queue.push(current_task().unwrap());
+                mutex_inner.hold_queue.push(current_task().unwrap());
                 return;
             }
         }
@@ -65,8 +69,7 @@ impl Mutex for MutexSpin {
         let mut mutex_inner = self.inner.exclusive_access();
         mutex_inner.locked = false;
         let tid = current_task().unwrap().get_tid();
-        let index = mutex_inner.hold_queue.iter()
-                                                 .position(|x| x.get_tid() == tid);
+        let index = mutex_inner.hold_queue.iter().position(|x| x.get_tid() == tid);
         assert_eq!(index.is_some(), true);
         let index = index.unwrap();
         mutex_inner.hold_queue.swap_remove(index);
@@ -74,6 +77,21 @@ impl Mutex for MutexSpin {
 
     fn holder(&self) -> Vec<Arc<TaskControlBlock>> {
         self.inner.exclusive_access().hold_queue.clone()
+    }
+
+    fn spare(&self) -> bool {
+        !self.inner.exclusive_access().locked
+    }
+    fn erase_holder(&self, tid: usize) -> bool {
+        let mut mutex_inner = self.inner.exclusive_access();
+        let index = mutex_inner.hold_queue.iter().position(|x| x.get_tid() == tid);
+        if index.is_some() {
+            let index = index.unwrap();
+            mutex_inner.hold_queue.swap_remove(index);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -116,7 +134,7 @@ impl Mutex for MutexBlocking {
             block_current_and_run_next();
         } else {
             current_task().unwrap().inner_exclusive_access().blocked_mutex = None;
-            self.inner.exclusive_access().hold_queue.push(current_task().unwrap());
+            mutex_inner.hold_queue.push(current_task().unwrap());
             mutex_inner.locked = true;
         }
     }
@@ -125,17 +143,16 @@ impl Mutex for MutexBlocking {
     fn unlock(&self, _id: usize) {
         trace!("kernel: MutexBlocking::unlock");
         let tid = current_task().unwrap().get_tid();
-        let index = self.inner.exclusive_access()
-                                             .hold_queue.iter()
-                                             .position(|x| x.get_tid() == tid);
+        let mut mutex_inner = self.inner.exclusive_access();
+        let index = mutex_inner.hold_queue.iter().position(|x| x.get_tid() == tid);
         assert!(index.is_some());
         let index = index.unwrap();
-        self.inner.exclusive_access().hold_queue.swap_remove(index);
-        let mut mutex_inner = self.inner.exclusive_access();
+        mutex_inner.hold_queue.swap_remove(index);
         assert!(mutex_inner.locked);
         if let Some(waking_task) = mutex_inner.wait_queue.pop_front() {
             waking_task.inner_exclusive_access().blocked_mutex = None;
-            self.inner.exclusive_access().hold_queue.push(waking_task.clone());
+            mutex_inner.hold_queue.push(waking_task.clone());
+            drop(mutex_inner);
             wakeup_task(waking_task);
         } else {
             mutex_inner.locked = false;
@@ -144,5 +161,19 @@ impl Mutex for MutexBlocking {
 
     fn holder(&self) -> Vec<Arc<TaskControlBlock>> {
         self.inner.exclusive_access().hold_queue.clone()
+    }
+    fn spare(&self) -> bool {
+        !self.inner.exclusive_access().locked
+    }
+    fn erase_holder(&self, tid: usize) -> bool {
+        let mut mutex_inner = self.inner.exclusive_access();
+        let index = mutex_inner.hold_queue.iter().position(|x| x.get_tid() == tid);
+        if index.is_some() {
+            let index = index.unwrap();
+            mutex_inner.hold_queue.swap_remove(index);
+            true
+        } else {
+            false
+        }
     }
 }
